@@ -53,6 +53,12 @@ export default {
         break;
       }
       case "PATCH tasks/:id":
+        if (body.text !== undefined) {
+          const text = cleanText(body.text, 1000);
+          if (!text) return json({ error: "Task must be 1-1000 characters" }, 400);
+          found = await todos.editTask(id, text);
+          break;
+        }
         if (typeof body.done !== "boolean") return json({ error: "done must be true or false" }, 400);
         found = await todos.setDone(id, body.done);
         break;
@@ -108,6 +114,10 @@ export class Todos extends DurableObject {
 
   setDone(id, done) {
     return this.changed("UPDATE tasks SET done = ? WHERE id = ?", done ? 1 : 0, id);
+  }
+
+  editTask(id, text) {
+    return this.changed("UPDATE tasks SET text = ? WHERE id = ?", text, id);
   }
 
   deleteTask(id) {
