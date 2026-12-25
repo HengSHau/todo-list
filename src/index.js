@@ -1,0 +1,116 @@
+import { DurableObject } from "cloudflare:workers";
+
+const json = (data, status = 200) =>
+  Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
+
+async function isHost(request, env) {
+  if (!env.ADMIN_PASSWORD) return false;
+  const sha = (s) => crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  // Header values are Latin-1 only, so the page URI-encodes the password.
+  const expected = `Bearer ${encodeURIComponent(env.ADMIN_PASSWORD)}`;
+  const given = request.headers.get("Authorization") ?? "";
+  return crypto.subtle.timingSafeEqual(await sha(given), await sha(expected));
+}
+
+const cleanText = (value, max) => {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text && text.length <= max ? text : null;
+};
+
+export default {
+  async fetch(request, env) {
+    const { pathname } = new URL(request.url);
+    const [, , resource, id, sub] = pathname.split("/");
+    const todos = env.TODOS.getByName("main");
+    const route = `${request.method} ${resource}${id ? "/:id" : ""}${sub ? `/${sub}` : ""}`;
+
+    // The only route that works without the host password.
+    if (route === "GET view/:id") {
+      const list = await todos.view(id);
+      return list ? json(list) : json({ error: "List not found" }, 404);
+    }
+
+    if (!(await isHost(request, env))) return json({ error: "Wrong password" }, 401);
+
+    const body = (await request.json().catch(() => null)) ?? {};
+    let found;
+    switch (route) {
+      case "GET people":
+        return json(await todos.all());
+      case "POST people": {
+        const name = cleanText(body.name, 100);
+        if (!name) return json({ error: "Name must be 1-100 characters" }, 400);
+        found = await todos.addPerson(name);
+        break;
+      }
+      case "DELETE people/:id":
+        found = await todos.deletePerson(id);
+        break;
+      case "POST people/:id/tasks": {
+        const text = cleanText(body.text, 1000);
+        if (!text) return json({ error: "Task must be 1-1000 characters" }, 400);
+        found = await todos.addTask(id, text);
+        break;
+      }
+      case "PATCH tasks/:id":
+        if (typeof body.done !== "boolean") return json({ error: "done must be true or false" }, 400);
+        found = await todos.setDone(id, body.done);
+        break;
+      case "DELETE tasks/:id":
+        found = await todos.deleteTask(id);
+        break;
+    }
+    return found ? json({ ok: true }) : json({ error: "Not found" }, 404);
+  },
+};
+
+export class Todos extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, token TEXT NOT NULL UNIQUE);
+      CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
+      CREATE INDEX IF NOT EXISTS tasks_person ON tasks (person_id);
+    `);
+  }
+
+  tasks(personId) {
+    return this.sql.exec("SELECT id, text, done FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
+  }
+
+  view(token) {
+    const [person] = this.sql.exec("SELECT id, name FROM people WHERE token = ?", token).toArray();
+    return person && { name: person.name, tasks: this.tasks(person.id) };
+  }
+
+  all() {
+    return this.sql.exec("SELECT id, name, token FROM people ORDER BY id").toArray()
+      .map((person) => ({ ...person, tasks: this.tasks(person.id) }));
+  }
+
+  changed(query, ...params) {
+    return this.sql.exec(`${query} RETURNING id`, ...params).toArray().length > 0;
+  }
+
+  addPerson(name) {
+    return this.changed("INSERT INTO people (name, token) VALUES (?, ?)", name, crypto.randomUUID());
+  }
+
+  deletePerson(id) {
+    this.sql.exec("DELETE FROM tasks WHERE person_id = ?", id);
+    return this.changed("DELETE FROM people WHERE id = ?", id);
+  }
+
+  addTask(personId, text) {
+    return this.changed("INSERT INTO tasks (person_id, text) SELECT id, ? FROM people WHERE id = ?", text, personId);
+  }
+
+  setDone(id, done) {
+    return this.changed("UPDATE tasks SET done = ? WHERE id = ?", done ? 1 : 0, id);
+  }
+
+  deleteTask(id) {
+    return this.changed("DELETE FROM tasks WHERE id = ?", id);
+  }
+}

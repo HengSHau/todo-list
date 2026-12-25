@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>To-do lists</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: light dark; --bg: light-dark(#f3f5f4, #151a18); --card: light-dark(#fff, #1f2623);
+    --text: light-dark(#1b2420, #e6ece9); --muted: light-dark(#5b6963, #9daba5); --line: light-dark(#d5dcd9, #36413c);
+    --accent: light-dark(#17694b, #6fcfa6); --on-accent: light-dark(#fff, #10261c); --danger: light-dark(#a9322a, #f2958d); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 16px 64px; }
+  main.narrow { max-width: 560px; }
+  h1 { margin: 0; font-size: 1.75rem; line-height: 1.2; }
+  h2 { margin: 0; font-size: 1.2rem; }
+  h1, h2, li span { overflow-wrap: anywhere; min-width: 0; }
+  header, .row { display: flex; gap: 8px; align-items: center; }
+  header { justify-content: space-between; margin-bottom: 24px; }
+  .muted { color: var(--muted); margin: 0; font-size: .9rem; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 16px; margin-top: 24px; align-items: start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+  .card h2, li label { flex: 1; }
+  ul { list-style: none; margin: 12px 0; padding: 0; }
+  li { display: flex; gap: 8px; align-items: flex-start; border-top: 1px solid var(--line); padding: 8px 0; }
+  li label { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
+  li input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
+  .done { color: var(--muted); text-decoration: line-through; }
+  form { display: flex; gap: 8px; }
+  form input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  button { font: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; background: transparent; color: var(--text); white-space: nowrap; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+  button.danger { color: var(--danger); border-color: transparent; padding: 2px 8px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #status { color: var(--danger); min-height: 1.5em; margin: 8px 0; }
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script>
+const app = document.getElementById("app");
+const status = h("p", { id: "status", role: "status" });
+let password = localStorage.getItem("password") ?? "";
+
+function h(tag, props = {}, ...children) {
+  const el = Object.assign(document.createElement(tag), props);
+  el.append(...children);
+  return el;
+}
+
+async function api(method, path, body) {
+  const res = await fetch(`/api/${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${encodeURIComponent(password)}`, "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw Object.assign(new Error(data.error ?? "Something went wrong"), { status: res.status });
+  return data;
+}
+
+const progress = (tasks) => tasks.length
+  ? `${tasks.filter((t) => t.done).length} of ${tasks.length} done` : "Nothing to do yet";
+
+// Runs one change, then redraws from the server so the page always shows what was saved.
+async function change(...args) {
+  try {
+    await api(...args);
+    await showHost();
+    return true;
+  } catch (err) {
+    if (err.status === 401) showLogin(err.message);
+    else {
+      await showHost();
+      status.textContent = err.message;
+    }
+  }
+}
+
+function addForm(id, label, onAdd) {
+  const input = h("input", { id, placeholder: label, ariaLabel: label, required: true, maxLength: id === "new-person" ? 100 : 1000, autocomplete: "off" });
+  return h("form", {
+    onsubmit: async (e) => {
+      e.preventDefault();
+      const text = input.value;
+      const ok = await onAdd(text);
+      const fresh = document.getElementById(id);
+      if (!fresh) return;
+      if (!ok) fresh.value = text;
+      fresh.focus();
+    },
+  }, input, h("button", { className: "primary" }, "Add"));
+}
+
+function taskItem(task, readOnly) {
+  const box = h("input", { type: "checkbox", checked: !!task.done, disabled: readOnly,
+    onchange: () => change("PATCH", `tasks/${task.id}`, { done: box.checked }) });
+  const li = h("li", {}, h("label", {}, box, h("span", { className: task.done ? "done" : "" }, task.text)));
+  if (!readOnly) li.append(h("button", { className: "danger", ariaLabel: `Delete task: ${task.text}`,
+    onclick: () => change("DELETE", `tasks/${task.id}`) }, "Delete"));
+  return li;
+}
+
+function personCard(person) {
+  const link = `${location.origin}/p/${person.token}`;
+  const copy = h("button", {
+    onclick: async () => {
+      try {
+        await navigator.clipboard.writeText(link);
+        copy.textContent = "Copied";
+        setTimeout(() => (copy.textContent = "Copy link"), 1500);
+      } catch {
+        prompt(`Link for ${person.name}`, link);
+      }
+    },
+  }, "Copy link");
+  return h("section", { className: "card" },
+    h("div", { className: "row" }, h("h2", {}, person.name), copy),
+    h("p", { className: "muted" }, progress(person.tasks)),
+    h("ul", {}, ...person.tasks.map((t) => taskItem(t, false))),
+    addForm(`new-task-${person.id}`, `New task for ${person.name}`, (text) => change("POST", `people/${person.id}/tasks`, { text })),
+    h("button", { className: "danger", style: "margin-top: 12px",
+      onclick: () => confirm(`Delete ${person.name} and all their tasks? Their link will stop working.`) && change("DELETE", `people/${person.id}`) },
+      "Delete person"));
+}
+
+async function showHost() {
+  let people;
+  try {
+    people = await api("GET", "people");
+  } catch (err) {
+    return showLogin(err.status === 401 && !password ? "" : err.message);
+  }
+  // Keep half-typed tasks in the other cards when redrawing.
+  const drafts = [...app.querySelectorAll("input[id^=new-]")].filter((i) => !i.form.contains(document.activeElement)).map((i) => [i.id, i.value]);
+  status.textContent = "";
+  app.className = "";
+  app.replaceChildren(
+    h("header", {}, h("h1", {}, "To-do lists"),
+      h("button", { onclick: () => { password = ""; localStorage.removeItem("password"); showLogin(""); } }, "Log out")),
+    addForm("new-person", "New person's name", (name) => change("POST", "people", { name })),
+    status,
+    people.length ? h("div", { className: "cards" }, ...people.map(personCard))
+      : h("p", { className: "muted" }, "Add a person to start their list."));
+  for (const [id, value] of drafts) {
+    const input = document.getElementById(id);
+    if (input) input.value = value;
+  }
+}
+
+function showLogin(message) {
+  status.textContent = message;
+  const input = h("input", { type: "password", ariaLabel: "Host password", placeholder: "Host password", required: true, autocomplete: "current-password" });
+  app.className = "narrow";
+  app.replaceChildren(
+    h("header", {}, h("h1", {}, "To-do lists")),
+    h("form", {
+      onsubmit: (e) => {
+        e.preventDefault();
+        password = input.value;
+        localStorage.setItem("password", password);
+        showHost();
+      },
+    }, input, h("button", { className: "primary" }, "Log in")),
+    status);
+  input.focus();
+}
+
+async function showShared(token) {
+  app.className = "narrow";
+  try {
+    const res = await fetch(`/api/view/${encodeURIComponent(token)}`);
+    if (res.status === 404) {
+      app.replaceChildren(h("h1", {}, "List not found"), h("p", { className: "muted" }, "Ask for a new link."));
+      return;
+    }
+    if (!res.ok) throw new Error();
+    const { name, tasks } = await res.json();
+    document.title = `${name}'s to-do list`;
+    app.replaceChildren(h("h1", {}, `${name}'s to-do list`), h("p", { className: "muted" }, progress(tasks)),
+      h("ul", {}, ...tasks.map((t) => taskItem(t, true))));
+  } catch {
+    app.replaceChildren(h("h1", {}, "Couldn't load the list"), h("p", { className: "muted" }, "Check your connection and reload."));
+  }
+}
+
+const shared = location.pathname.match(/^\/p\/([^/]+)/);
+if (shared) showShared(shared[1]);
+else showHost();
+</script>
+</body>
+</html>
