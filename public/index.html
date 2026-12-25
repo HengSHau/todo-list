@@ -26,6 +26,10 @@
   li { display: flex; gap: 8px; align-items: flex-start; border-top: 1px solid var(--line); padding: 8px 0; }
   li label { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
   li input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
+  li.pending { flex-wrap: wrap; }
+  li.pending label { flex-basis: 100%; }
+  li.pending label span { flex: 1; }
+  .badge { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); font-size: .8rem; font-style: normal; }
   .done { color: var(--muted); text-decoration: line-through; }
   form { display: flex; gap: 8px; }
   form input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
@@ -61,8 +65,12 @@ async function api(method, path, body) {
   return data;
 }
 
-const progress = (tasks) => tasks.length
-  ? `${tasks.filter((t) => t.done).length} of ${tasks.length} done` : "Nothing to do yet";
+function progress(tasks) {
+  const approved = tasks.filter((t) => !t.pending);
+  const waiting = tasks.length - approved.length;
+  return (approved.length ? `${approved.filter((t) => t.done).length} of ${approved.length} done` : "Nothing to do yet")
+    + (waiting ? `, ${waiting} pending` : "");
+}
 
 // Runs one change, then redraws from the server so the page always shows what was saved.
 async function change(...args) {
@@ -95,9 +103,12 @@ function addForm(id, label, onAdd) {
 }
 
 function taskItem(task, readOnly) {
-  const box = h("input", { type: "checkbox", checked: !!task.done, disabled: readOnly,
+  const box = h("input", { type: "checkbox", checked: !!task.done, disabled: readOnly || !!task.pending,
     onchange: () => change("PATCH", `tasks/${task.id}`, { done: box.checked }) });
-  const li = h("li", {}, h("label", {}, box, h("span", { className: task.done ? "done" : "" }, task.text)));
+  const li = h("li", { className: task.pending ? "pending" : "" }, h("label", {}, box, h("span", { className: task.done ? "done" : "" }, task.text)));
+  if (task.pending) li.firstChild.append(h("em", { className: "badge" }, "Pending"));
+  if (!readOnly && task.pending) li.append(h("button", { ariaLabel: `Approve task: ${task.text}`,
+    onclick: () => change("PATCH", `tasks/${task.id}`, { pending: false }) }, "Approve"));
   if (!readOnly) li.append(h("button", { ariaLabel: `Edit task: ${task.text}`,
     onclick: () => {
       const text = prompt("Edit task", task.text);
@@ -173,19 +184,31 @@ function showLogin(message) {
 }
 
 async function showShared(token) {
+  const path = `view/${encodeURIComponent(token)}`;
   app.className = "narrow";
   try {
-    const res = await fetch(`/api/view/${encodeURIComponent(token)}`);
-    if (res.status === 404) {
+    const { name, tasks } = await api("GET", path);
+    document.title = `${name}'s to-do list`;
+    app.replaceChildren(h("h1", {}, `${name}'s to-do list`), h("p", { className: "muted" }, progress(tasks)),
+      h("ul", {}, ...tasks.map((t) => taskItem(t, true))),
+      addForm("new-suggestion", "Add a task", async (text) => {
+        try {
+          await api("POST", path, { text });
+        } catch (err) {
+          status.textContent = err.message;
+          return false;
+        }
+        status.textContent = "";
+        await showShared(token);
+        return true;
+      }),
+      h("p", { className: "muted", style: "margin-top: 8px" }, "Tasks you add stay pending until they are approved."),
+      status);
+  } catch (err) {
+    if (err.status === 404) {
       app.replaceChildren(h("h1", {}, "List not found"), h("p", { className: "muted" }, "Ask for a new link."));
       return;
     }
-    if (!res.ok) throw new Error();
-    const { name, tasks } = await res.json();
-    document.title = `${name}'s to-do list`;
-    app.replaceChildren(h("h1", {}, `${name}'s to-do list`), h("p", { className: "muted" }, progress(tasks)),
-      h("ul", {}, ...tasks.map((t) => taskItem(t, true))));
-  } catch {
     app.replaceChildren(h("h1", {}, "Couldn't load the list"), h("p", { className: "muted" }, "Check your connection and reload."));
   }
 }

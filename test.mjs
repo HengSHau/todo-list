@@ -38,12 +38,27 @@ try {
   assert.equal((await call("PATCH", `tasks/${task.id}`, { done: true })).status, 200);
   assert.equal((await call("GET", `view/${jason.token}`, undefined, null)).data.tasks[0].done, 1);
   assert.equal((await call("PATCH", `tasks/${task.id}`, { text: " edited " })).status, 200);
-  assert.deepEqual((await call("GET", `view/${jason.token}`, undefined, null)).data.tasks, [{ id: task.id, text: "edited", done: 1 }]);
+  assert.deepEqual((await call("GET", `view/${jason.token}`, undefined, null)).data.tasks, [{ id: task.id, text: "edited", done: 1, pending: 0 }]);
   assert.equal((await call("PATCH", `tasks/${task.id}`, { text: "  " })).status, 400);
   assert.equal((await call("PATCH", "tasks/999999999", { text: "x" })).status, 404);
   assert.equal((await find("Jackson")).tasks[0].text, "jackson secret");
   assert.equal((await call("POST", `people/${jason.id}/tasks`, { text: "  " })).status, 400);
   assert.equal((await call("POST", "people/999999999/tasks", { text: "x" })).status, 404);
+
+  // Jason can add to his own list only, and it waits for the host.
+  const suggest = (token, text) => call("POST", `view/${token}`, { text, pending: 0, done: true }, null);
+  assert.equal((await suggest(jason.token, " from jason ")).status, 200);
+  const added = (await call("GET", `view/${jason.token}`, undefined, null)).data.tasks.at(-1);
+  assert.deepEqual(added, { id: added.id, text: "from jason", done: 0, pending: 1 });
+  assert.equal((await find("Jackson")).tasks.length, 1);
+  assert.equal((await suggest(jason.token, "  ")).status, 400);
+  assert.equal((await suggest("nope", "x")).status, 404);
+  for (const auth of [null, `Bearer ${jason.token}`]) assert.equal((await call("PATCH", `tasks/${added.id}`, { pending: false }, auth)).status, 401);
+  for (let i = 1; i < 50; i++) assert.equal((await suggest(jason.token, `task ${i}`)).status, 200);
+  assert.equal((await suggest(jason.token, "one too many")).status, 409);
+  assert.equal((await call("PATCH", `tasks/${added.id}`, { pending: false })).status, 200);
+  assert.equal((await find("Jason")).tasks.find((t) => t.id === added.id).pending, 0);
+  assert.equal((await suggest(jason.token, "room again")).status, 200);
 
   // Deleting a person kills their link and leaves the other list alone.
   await call("DELETE", `people/${jason.id}`);

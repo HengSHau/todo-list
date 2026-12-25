@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+const MAX_PENDING = 50;
+
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -24,10 +26,18 @@ export default {
     const todos = env.TODOS.getByName("main");
     const route = `${request.method} ${resource}${id ? "/:id" : ""}${sub ? `/${sub}` : ""}`;
 
-    // The only route that works without the host password.
+    // The only two routes that work without the host password.
     if (route === "GET view/:id") {
       const list = await todos.view(id);
       return list ? json(list) : json({ error: "List not found" }, 404);
+    }
+
+    if (route === "POST view/:id") {
+      const text = cleanText((await request.json().catch(() => null))?.text, 1000);
+      if (!text) return json({ error: "Task must be 1-1000 characters" }, 400);
+      const result = await todos.suggest(id, text);
+      if (result === "full") return json({ error: "Too many tasks are waiting for approval" }, 409);
+      return result ? json({ ok: true }) : json({ error: "List not found" }, 404);
     }
 
     if (!(await isHost(request, env))) return json({ error: "Wrong password" }, 401);
@@ -59,6 +69,10 @@ export default {
           found = await todos.editTask(id, text);
           break;
         }
+        if (body.pending === false) {
+          found = await todos.approve(id);
+          break;
+        }
         if (typeof body.done !== "boolean") return json({ error: "done must be true or false" }, 400);
         found = await todos.setDone(id, body.done);
         break;
@@ -79,10 +93,14 @@ export class Todos extends DurableObject {
       CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS tasks_person ON tasks (person_id);
     `);
+    // Databases created before pending tasks existed lack this column.
+    if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some((column) => column.name === "pending")) {
+      this.sql.exec("ALTER TABLE tasks ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
+    }
   }
 
   tasks(personId) {
-    return this.sql.exec("SELECT id, text, done FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
+    return this.sql.exec("SELECT id, text, done, pending FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
   }
 
   view(token) {
@@ -110,6 +128,18 @@ export class Todos extends DurableObject {
 
   addTask(personId, text) {
     return this.changed("INSERT INTO tasks (person_id, text) SELECT id, ? FROM people WHERE id = ?", text, personId);
+  }
+
+  // Anyone with a link can call this, so the number waiting is capped.
+  suggest(token, text) {
+    const [person] = this.sql.exec("SELECT id FROM people WHERE token = ?", token).toArray();
+    if (!person) return null;
+    if (this.tasks(person.id).filter((task) => task.pending).length >= MAX_PENDING) return "full";
+    return this.changed("INSERT INTO tasks (person_id, text, pending) VALUES (?, ?, 1)", person.id, text);
+  }
+
+  approve(id) {
+    return this.changed("UPDATE tasks SET pending = 0 WHERE id = ?", id);
   }
 
   setDone(id, done) {
