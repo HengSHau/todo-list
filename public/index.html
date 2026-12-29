@@ -30,6 +30,8 @@
   li.pending label { flex-basis: 100%; }
   li.pending label span { flex: 1; }
   .badge { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); font-size: .8rem; font-style: normal; }
+  details { margin: 12px 0; }
+  summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
   .done { color: var(--muted); text-decoration: line-through; }
   form { display: flex; gap: 8px; }
   form input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
@@ -118,6 +120,16 @@ function taskItem(task, readOnly) {
   return li;
 }
 
+// Ticked tasks are the archive; unticking one moves it back.
+function taskLists(id, tasks, readOnly) {
+  const archived = tasks.filter((t) => t.done);
+  const lists = [h("ul", {}, ...tasks.filter((t) => !t.done).map((t) => taskItem(t, readOnly)))];
+  if (archived.length) lists.push(h("details", { id, open: !!document.getElementById(id)?.open },
+    h("summary", {}, `Archived (${archived.length})`),
+    h("ul", {}, ...archived.map((t) => taskItem(t, readOnly)))));
+  return lists;
+}
+
 function personCard(person) {
   const link = `${location.origin}/p/${person.token}`;
   const copy = h("button", {
@@ -134,7 +146,7 @@ function personCard(person) {
   return h("section", { className: "card" },
     h("div", { className: "row" }, h("h2", {}, person.name), copy),
     h("p", { className: "muted" }, progress(person.tasks)),
-    h("ul", {}, ...person.tasks.map((t) => taskItem(t, false))),
+    ...taskLists(`archive-${person.id}`, person.tasks, false),
     addForm(`new-task-${person.id}`, `New task for ${person.name}`, (text) => change("POST", `people/${person.id}/tasks`, { text })),
     h("button", { className: "danger", style: "margin-top: 12px",
       onclick: () => confirm(`Delete ${person.name} and all their tasks? Their link will stop working.`) && change("DELETE", `people/${person.id}`) },
@@ -190,7 +202,7 @@ async function showShared(token) {
     const { name, tasks } = await api("GET", path);
     document.title = `${name}'s to-do list`;
     app.replaceChildren(h("h1", {}, `${name}'s to-do list`), h("p", { className: "muted" }, progress(tasks)),
-      h("ul", {}, ...tasks.map((t) => taskItem(t, true))),
+      ...taskLists("archive", tasks, true),
       addForm("new-suggestion", "Add a task", async (text) => {
         try {
           await api("POST", path, { text });
