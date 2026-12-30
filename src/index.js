@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
 const MAX_PENDING = 50;
+const MAX_DUE = Date.UTC(9999, 11, 31);
 
 const json = (data, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
@@ -76,6 +77,17 @@ export default {
           found = await todos.describe(id, body.description.trim());
           break;
         }
+        if (body.due !== undefined) {
+          if (body.due !== null && !(Number.isInteger(body.due) && body.due > 0 && body.due <= MAX_DUE)) {
+            return json({ error: "That due date is not valid" }, 400);
+          }
+          found = await todos.setDue(id, body.due);
+          break;
+        }
+        if (typeof body.started === "boolean") {
+          found = await todos.setStarted(id, body.started);
+          break;
+        }
         if (body.pending === false) {
           found = await todos.approve(id);
           break;
@@ -104,10 +116,13 @@ export class Todos extends DurableObject {
     const columns = this.sql.exec("PRAGMA table_info(tasks)").toArray().map((column) => column.name);
     if (!columns.includes("pending")) this.sql.exec("ALTER TABLE tasks ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
     if (!columns.includes("description")) this.sql.exec("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''");
+    // Milliseconds since 1970, so each viewer sees the deadline in their own time zone.
+    if (!columns.includes("due")) this.sql.exec("ALTER TABLE tasks ADD COLUMN due INTEGER");
+    if (!columns.includes("started")) this.sql.exec("ALTER TABLE tasks ADD COLUMN started INTEGER NOT NULL DEFAULT 0");
   }
 
   tasks(personId) {
-    return this.sql.exec("SELECT id, text, done, pending, description FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
+    return this.sql.exec("SELECT id, text, done, pending, description, due, started FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
   }
 
   view(token) {
@@ -153,12 +168,20 @@ export class Todos extends DurableObject {
     return this.changed("UPDATE tasks SET done = ? WHERE id = ?", done ? 1 : 0, id);
   }
 
+  setStarted(id, started) {
+    return this.changed("UPDATE tasks SET started = ? WHERE id = ?", started ? 1 : 0, id);
+  }
+
   editTask(id, text) {
     return this.changed("UPDATE tasks SET text = ? WHERE id = ?", text, id);
   }
 
   describe(id, description) {
     return this.changed("UPDATE tasks SET description = ? WHERE id = ?", description, id);
+  }
+
+  setDue(id, due) {
+    return this.changed("UPDATE tasks SET due = ? WHERE id = ?", due, id);
   }
 
   deleteTask(id) {

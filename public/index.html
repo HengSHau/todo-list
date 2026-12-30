@@ -25,15 +25,19 @@
   ul { list-style: none; margin: 12px 0; padding: 0; }
   li { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; border-top: 1px solid var(--line); padding: 8px 0; }
   li label { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
-  li input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
-  li.pending label { flex-basis: 100%; }
-  li.pending label span { flex: 1; }
+  li input[type="checkbox"] { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
+  li.wide label { flex-basis: 100%; }
+  li.wide label span { flex: 1; }
   .badge { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); font-size: .8rem; font-style: normal; }
+  .badge.started { border-color: var(--accent); color: var(--accent); }
   details { margin: 12px 0; }
   summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
   li details { flex-basis: 100%; min-width: 0; margin: 0 0 0 28px; }
-  li details form { align-items: flex-end; margin-top: 8px; }
-  li details textarea { resize: vertical; }
+  li > p.muted { flex-basis: 100%; margin-left: 28px; }
+  input[type="datetime-local"] { flex-basis: 100%; }
+  .overdue { color: var(--danger); }
+  li details form { flex-wrap: wrap; align-items: flex-end; margin-top: 8px; }
+  li details textarea { flex-basis: 100%; resize: vertical; }
   li details p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .done { color: var(--muted); text-decoration: line-through; }
   form { display: flex; gap: 8px; }
@@ -108,6 +112,58 @@ function addForm(id, label, onAdd) {
   }, input, h("button", { className: "primary" }, "Add"));
 }
 
+// Saves one field from a task's fold-out box, then folds it away. Typed text survives a failed save.
+async function saveBox(task, boxId, field, body) {
+  const { id, value } = field;
+  if (body.due === null) field.value = "";
+  const ok = await change("PATCH", `tasks/${task.id}`, body);
+  const box = document.getElementById(boxId);
+  if (!box) return;
+  if (ok) {
+    box.open = false;
+    box.querySelector("summary").focus();
+  } else document.getElementById(id).value = value;
+}
+
+function countdown(due) {
+  const seconds = Math.floor(Math.abs(due - Date.now()) / 1000);
+  const [d, h, m, s] = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60];
+  const time = d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m ${s}s`;
+  return due > Date.now() ? `${time} left` : `Overdue by ${time}`;
+}
+
+function drawTimer(el) {
+  const due = Number(el.dataset.due);
+  el.textContent = countdown(due);
+  el.classList.toggle("overdue", due <= Date.now());
+}
+setInterval(() => document.querySelectorAll("[data-due]").forEach(drawTimer), 1000);
+
+function dueBox(task, readOnly) {
+  const text = [];
+  if (task.due) {
+    text.push(`Due ${new Date(task.due).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}`);
+    if (!task.done) {
+      const timer = h("span");
+      timer.dataset.due = task.due;
+      drawTimer(timer);
+      text.push(" · ", timer);
+    }
+  }
+  if (readOnly) return h("p", { className: "muted" }, ...text);
+  const id = `due-${task.id}`;
+  // datetime-local wants local time without a zone.
+  const local = task.due ? new Date(task.due - new Date(task.due).getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+  const input = h("input", { id: `new-due-${task.id}`, type: "datetime-local", max: "9999-12-30T23:59", value: local, required: true, ariaLabel: `Due date for ${task.text}` });
+  const form = h("form", { onsubmit: (e) => {
+    e.preventDefault();
+    saveBox(task, id, input, { due: new Date(input.value).getTime() });
+  } }, input, h("button", { className: "primary" }, "Save"));
+  if (task.due) form.append(h("button", { type: "button", className: "danger", onclick: () => saveBox(task, id, input, { due: null }) }, "Remove"));
+  return h("details", { id, open: !!document.getElementById(id)?.open },
+    h("summary", {}, ...(task.due ? text : ["Set due date"])), form);
+}
+
 function descriptionBox(task, readOnly) {
   const id = `description-${task.id}`;
   const closed = task.description ? "Show description" : "Add description";
@@ -116,16 +172,9 @@ function descriptionBox(task, readOnly) {
   const details = h("details", { id, open: !!document.getElementById(id)?.open,
     ontoggle: () => (summary.textContent = details.open ? "Hide description" : closed) }, summary,
     readOnly ? h("p", {}, task.description) : h("form", {
-      onsubmit: async (e) => {
+      onsubmit: (e) => {
         e.preventDefault();
-        const description = area.value;
-        const ok = await change("PATCH", `tasks/${task.id}`, { description });
-        const fresh = document.getElementById(id);
-        if (!fresh) return;
-        if (ok) {
-          fresh.open = false;
-          fresh.querySelector("summary").focus();
-        } else fresh.querySelector("textarea").value = description;
+        saveBox(task, id, area, { description: area.value });
       },
     }, area, h("button", { className: "primary" }, "Save")));
   return details;
@@ -134,16 +183,20 @@ function descriptionBox(task, readOnly) {
 function taskItem(task, readOnly) {
   const box = h("input", { type: "checkbox", checked: !!task.done, disabled: readOnly || !!task.pending,
     onchange: () => change("PATCH", `tasks/${task.id}`, { done: box.checked }) });
-  const li = h("li", { className: task.pending ? "pending" : "" }, h("label", {}, box, h("span", { className: task.done ? "done" : "" }, task.text)));
-  if (task.pending) li.firstChild.append(h("em", { className: "badge" }, "Pending"));
+  const badge = task.pending ? "Pending" : task.started && !task.done ? "In progress" : "";
+  const li = h("li", { className: task.done ? "" : "wide" }, h("label", {}, box, h("span", { className: task.done ? "done" : "" }, task.text)));
+  if (badge) li.firstChild.append(h("em", { className: `badge${task.pending ? "" : " started"}` }, badge));
   if (!readOnly && task.pending) li.append(h("button", { ariaLabel: `Approve task: ${task.text}`,
     onclick: () => change("PATCH", `tasks/${task.id}`, { pending: false }) }, "Approve"));
+  if (!readOnly && !task.pending && !task.done) li.append(h("button", { ariaLabel: `${task.started ? "Stop" : "Start"} task: ${task.text}`,
+    onclick: () => change("PATCH", `tasks/${task.id}`, { started: !task.started }) }, task.started ? "Stop" : "Start"));
   if (!readOnly) li.append(h("button", { ariaLabel: `Edit task: ${task.text}`,
     onclick: () => {
       const text = prompt("Edit task", task.text);
       if (text !== null && text !== task.text) change("PATCH", `tasks/${task.id}`, { text });
     } }, "Edit"), h("button", { className: "danger", ariaLabel: `Delete task: ${task.text}`,
     onclick: () => change("DELETE", `tasks/${task.id}`) }, "Delete"));
+  if (!readOnly || task.due) li.append(dueBox(task, readOnly));
   if (!readOnly || task.description) li.append(descriptionBox(task, readOnly));
   return li;
 }

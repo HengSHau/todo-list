@@ -38,7 +38,7 @@ try {
   assert.equal((await call("PATCH", `tasks/${task.id}`, { done: true })).status, 200);
   assert.equal((await call("GET", `view/${jason.token}`, undefined, null)).data.tasks[0].done, 1);
   assert.equal((await call("PATCH", `tasks/${task.id}`, { text: " edited " })).status, 200);
-  assert.deepEqual((await call("GET", `view/${jason.token}`, undefined, null)).data.tasks, [{ id: task.id, text: "edited", done: 1, pending: 0, description: "" }]);
+  assert.deepEqual((await call("GET", `view/${jason.token}`, undefined, null)).data.tasks, [{ id: task.id, text: "edited", done: 1, pending: 0, description: "", due: null, started: 0 }]);
   assert.equal((await call("PATCH", `tasks/${task.id}`, { text: "  " })).status, 400);
   assert.equal((await call("PATCH", "tasks/999999999", { text: "x" })).status, 404);
   assert.equal((await find("Jackson")).tasks[0].text, "jackson secret");
@@ -49,18 +49,39 @@ try {
   const describe = (description, auth) => call("PATCH", `tasks/${task.id}`, { description }, auth);
   const seen = async () => (await call("GET", `view/${jason.token}`, undefined, null)).data.tasks[0];
   assert.equal((await describe(" line 1\nline 2 ")).status, 200);
-  assert.deepEqual(await seen(), { id: task.id, text: "edited", done: 1, pending: 0, description: "line 1\nline 2" });
+  assert.deepEqual(await seen(), { id: task.id, text: "edited", done: 1, pending: 0, description: "line 1\nline 2", due: null, started: 0 });
   assert.equal((await describe("hacked", `Bearer ${jason.token}`)).status, 401);
   for (const bad of [5, null, "x".repeat(5001)]) assert.equal((await describe(bad)).status, 400);
   assert.equal((await seen()).description, "line 1\nline 2");
   assert.equal((await describe("")).status, 200);
   assert.equal((await seen()).description, "");
 
+  // A due date is optional, and only the host can set or remove it.
+  const setDue = (due, auth) => call("PATCH", `tasks/${task.id}`, { due }, auth);
+  const due = Date.UTC(2030, 0, 2, 9, 30);
+  assert.equal((await setDue(due)).status, 200);
+  assert.equal((await seen()).due, due);
+  assert.equal((await setDue(null, `Bearer ${jason.token}`)).status, 401);
+  for (const bad of ["2030-01-02", 1.5, 0, -1, 1e17, false]) assert.equal((await setDue(bad)).status, 400);
+  assert.equal((await seen()).due, due);
+  assert.equal((await setDue(null)).status, 200);
+  assert.equal((await seen()).due, null);
+
+  // Only the host can mark a task as in progress.
+  const setStarted = (started, auth) => call("PATCH", `tasks/${task.id}`, { started }, auth);
+  assert.equal((await setStarted(true)).status, 200);
+  assert.equal((await seen()).started, 1);
+  assert.equal((await setStarted(false, `Bearer ${jason.token}`)).status, 401);
+  assert.equal((await setStarted("no")).status, 400);
+  assert.equal((await seen()).started, 1);
+  assert.equal((await setStarted(false)).status, 200);
+  assert.equal((await seen()).started, 0);
+
   // Jason can add to his own list only, and it waits for the host.
   const suggest = (token, text) => call("POST", `view/${token}`, { text, pending: 0, done: true }, null);
   assert.equal((await suggest(jason.token, " from jason ")).status, 200);
   const added = (await call("GET", `view/${jason.token}`, undefined, null)).data.tasks.at(-1);
-  assert.deepEqual(added, { id: added.id, text: "from jason", done: 0, pending: 1, description: "" });
+  assert.deepEqual(added, { id: added.id, text: "from jason", done: 0, pending: 1, description: "", due: null, started: 0 });
   assert.equal((await find("Jackson")).tasks.length, 1);
   assert.equal((await suggest(jason.token, "  ")).status, 400);
   assert.equal((await suggest("nope", "x")).status, 404);
