@@ -69,6 +69,13 @@ export default {
           found = await todos.editTask(id, text);
           break;
         }
+        if (body.description !== undefined) {
+          if (typeof body.description !== "string" || body.description.length > 5000) {
+            return json({ error: "Description must be at most 5000 characters" }, 400);
+          }
+          found = await todos.describe(id, body.description.trim());
+          break;
+        }
         if (body.pending === false) {
           found = await todos.approve(id);
           break;
@@ -93,14 +100,14 @@ export class Todos extends DurableObject {
       CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY, person_id INTEGER NOT NULL, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0);
       CREATE INDEX IF NOT EXISTS tasks_person ON tasks (person_id);
     `);
-    // Databases created before pending tasks existed lack this column.
-    if (!this.sql.exec("PRAGMA table_info(tasks)").toArray().some((column) => column.name === "pending")) {
-      this.sql.exec("ALTER TABLE tasks ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
-    }
+    // Columns added after the first release, which older databases lack.
+    const columns = this.sql.exec("PRAGMA table_info(tasks)").toArray().map((column) => column.name);
+    if (!columns.includes("pending")) this.sql.exec("ALTER TABLE tasks ADD COLUMN pending INTEGER NOT NULL DEFAULT 0");
+    if (!columns.includes("description")) this.sql.exec("ALTER TABLE tasks ADD COLUMN description TEXT NOT NULL DEFAULT ''");
   }
 
   tasks(personId) {
-    return this.sql.exec("SELECT id, text, done, pending FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
+    return this.sql.exec("SELECT id, text, done, pending, description FROM tasks WHERE person_id = ? ORDER BY id", personId).toArray();
   }
 
   view(token) {
@@ -148,6 +155,10 @@ export class Todos extends DurableObject {
 
   editTask(id, text) {
     return this.changed("UPDATE tasks SET text = ? WHERE id = ?", text, id);
+  }
+
+  describe(id, description) {
+    return this.changed("UPDATE tasks SET description = ? WHERE id = ?", description, id);
   }
 
   deleteTask(id) {

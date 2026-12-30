@@ -23,18 +23,21 @@
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   .card h2, li label { flex: 1; }
   ul { list-style: none; margin: 12px 0; padding: 0; }
-  li { display: flex; gap: 8px; align-items: flex-start; border-top: 1px solid var(--line); padding: 8px 0; }
+  li { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; border-top: 1px solid var(--line); padding: 8px 0; }
   li label { display: flex; gap: 10px; align-items: flex-start; min-width: 0; }
   li input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--accent); }
-  li.pending { flex-wrap: wrap; }
   li.pending label { flex-basis: 100%; }
   li.pending label span { flex: 1; }
   .badge { flex: none; border: 1px solid var(--line); border-radius: 999px; padding: 0 8px; color: var(--muted); font-size: .8rem; font-style: normal; }
   details { margin: 12px 0; }
   summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+  li details { flex-basis: 100%; min-width: 0; margin: 0 0 0 28px; }
+  li details form { align-items: flex-end; margin-top: 8px; }
+  li details textarea { resize: vertical; }
+  li details p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
   .done { color: var(--muted); text-decoration: line-through; }
   form { display: flex; gap: 8px; }
-  form input { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
+  form :is(input, textarea) { flex: 1; min-width: 0; font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; }
   button { font: inherit; cursor: pointer; border: 1px solid var(--line); border-radius: 6px; padding: 8px 12px; background: transparent; color: var(--text); white-space: nowrap; }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
   li button { border-color: transparent; padding: 2px 8px; }
@@ -95,6 +98,7 @@ function addForm(id, label, onAdd) {
     onsubmit: async (e) => {
       e.preventDefault();
       const text = input.value;
+      input.value = "";
       const ok = await onAdd(text);
       const fresh = document.getElementById(id);
       if (!fresh) return;
@@ -102,6 +106,29 @@ function addForm(id, label, onAdd) {
       fresh.focus();
     },
   }, input, h("button", { className: "primary" }, "Add"));
+}
+
+function descriptionBox(task, readOnly) {
+  const id = `description-${task.id}`;
+  const closed = task.description ? "Show description" : "Add description";
+  const summary = h("summary", {}, closed);
+  const area = h("textarea", { id: `new-description-${task.id}`, value: task.description, rows: 3, maxLength: 5000, ariaLabel: `Description for ${task.text}` });
+  const details = h("details", { id, open: !!document.getElementById(id)?.open,
+    ontoggle: () => (summary.textContent = details.open ? "Hide description" : closed) }, summary,
+    readOnly ? h("p", {}, task.description) : h("form", {
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const description = area.value;
+        const ok = await change("PATCH", `tasks/${task.id}`, { description });
+        const fresh = document.getElementById(id);
+        if (!fresh) return;
+        if (ok) {
+          fresh.open = false;
+          fresh.querySelector("summary").focus();
+        } else fresh.querySelector("textarea").value = description;
+      },
+    }, area, h("button", { className: "primary" }, "Save")));
+  return details;
 }
 
 function taskItem(task, readOnly) {
@@ -117,6 +144,7 @@ function taskItem(task, readOnly) {
       if (text !== null && text !== task.text) change("PATCH", `tasks/${task.id}`, { text });
     } }, "Edit"), h("button", { className: "danger", ariaLabel: `Delete task: ${task.text}`,
     onclick: () => change("DELETE", `tasks/${task.id}`) }, "Delete"));
+  if (!readOnly || task.description) li.append(descriptionBox(task, readOnly));
   return li;
 }
 
@@ -160,8 +188,8 @@ async function showHost() {
   } catch (err) {
     return showLogin(err.status === 401 && !password ? "" : err.message);
   }
-  // Keep half-typed tasks in the other cards when redrawing.
-  const drafts = [...app.querySelectorAll("input[id^=new-]")].filter((i) => !i.form.contains(document.activeElement)).map((i) => [i.id, i.value]);
+  // Keep half-typed text in the other forms when redrawing.
+  const drafts = [...app.querySelectorAll("[id^=new-]")].filter((i) => !i.form.contains(document.activeElement)).map((i) => [i.id, i.value]);
   status.textContent = "";
   app.className = "";
   app.replaceChildren(
